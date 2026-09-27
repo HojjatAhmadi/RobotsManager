@@ -1,0 +1,62 @@
+# Django
+*.log
+*.pot
+*.pyc
+__pycache__/
+_local_files
+db.sqlite3
+db.sqlite3-journal
+db.sqlite3.bak
+*.sqlite3
+*.sqlite3-journal
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment variables
+.env
+.env.local
+.env.production
+.env.staging
+.env.development
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.egg
+*.manifest
+*.spec
+
+# Backups and archives
+*.bak
+*.zip
+*.tar.gz
+*.rar
+robots_manager.rar
+
+# Temporary files
+*.tmp
+*.temp
+temp_append.txt
+
+# Test artifacts
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+
+# Documentation artifacts (uncomment if needed)
+# *.pdf
+# *.docx
