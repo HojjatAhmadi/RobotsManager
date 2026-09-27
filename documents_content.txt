@@ -1,0 +1,34 @@
+# Robots Manager - Project Documentation
+
+## Project Overview
+This is a Django REST API project for managing robots that automate tasks for Iranian university systems (Azad University). The system provides role-based access control, robot management, and execution tracking with Selenium-based web automation.
+
+## Technology Stack
+- Framework: Django 6.1.1 with Django REST Framework 3.18.1
+- Authentication: JWT (djangorestframework-simplejwt 5.5.1)
+- Database: SQLite3 (development)
+- Web Automation: Selenium WebDriver
+- Environment: python-dotenv for configuration
+
+## Project Structure
+robots_manager/
+├── manage.py
+├── robots_manager/          # Main project settings
+│   ├── settings.py
+│   ├── urls.py
+│   ├── wsgi.py
+│   ├── asgi.py
+│   └── __init__.py
+├── user/                    # User management app
+├── robot/                   # Robot management app
+├── role/                    # Role-based access control app
+├── robot_executions/        # Robot execution tracking app
+├── robots_function/         # Selenium automation functions
+│   ├── paziresh.py          # Paziresh (Admission) automation
+│   ├── login_paziresh.py    # Legacy Paziresh login
+│   ├── nezam.py             # Nezam (Military service) automation
+│   └── amozeshyar.py        # Amozeshyar (Educational assistant) automation
+├── executions/              # Log files directory
+├── .env                     # Environment variables
+├── requirements.txt         # Python dependencies
+└── db.sqlite3              # SQLite database
