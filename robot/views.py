@@ -1,0 +1,40 @@
+from rest_framework import status
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from role.models import Role, RobotPermission
+
+from .models import Robot
+from .serializers import RobotSerializer, FormSerializer
+
+
+# Create your views here.
+class RobotsView(APIView):
+    """
+    this view manage robots
+    get => return all robots + current user permissions
+    """
+
+    serializers_class = RobotSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        all_robots = []
+        user_role = Role.objects.filter(name = user.roles.name).first()
+        all_robots_permissions = [i.pk for i in RobotPermission.objects.filter(role=user_role)]
+        for robot in Robot.objects.all():
+            json = {}
+            json['name'] = robot.name
+            json['description'] = robot.description
+            json['execute_function'] = robot.execute_function
+            json['forms'] = [FormSerializer(i).data for i in robot.form_schema.all()]
+            json['type'] = robot.type.name
+            json['can_use'] = 1 if robot.pk in all_robots_permissions else 0
+
+            all_robots.append(json)
+        print(all_robots)
+        return Response(all_robots, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        pass
