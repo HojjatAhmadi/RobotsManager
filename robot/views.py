@@ -25,6 +25,7 @@ class RobotsView(APIView):
         all_robots_permissions = [i.pk for i in RobotPermission.objects.filter(role=user_role)]
         for robot in Robot.objects.all():
             json = {}
+            json['rid'] = robot.id
             json['name'] = robot.name
             json['description'] = robot.description
             json['execute_function'] = robot.execute_function
@@ -33,7 +34,6 @@ class RobotsView(APIView):
             json['can_use'] = 1 if robot.pk in all_robots_permissions else 0
 
             all_robots.append(json)
-        print(all_robots)
         return Response(all_robots, status=status.HTTP_200_OK)
 
     def post(self, request):
