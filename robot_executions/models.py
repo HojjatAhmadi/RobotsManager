@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.utils import timezone
 
@@ -27,7 +28,7 @@ class RobotExecution(models.Model):
 
     robot = models.ForeignKey("robot.Robot", on_delete=models.CASCADE)
     user = models.ForeignKey("user.User", on_delete=models.CASCADE)
-    inputs = models.JSONField()
+    inputs = models.JSONField(default=dict, blank=True)
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
@@ -70,4 +71,73 @@ class RobotExecution(models.Model):
             )
             os.makedirs(self.work_dir, exist_ok=True)
             super().save(update_fields=["work_dir"])
+
+    @property
+    def files_dir(self):
+        """Private directory for uploaded files belonging to this execution."""
+        return os.path.join(self.work_dir, "files")
+
+    def file_path(self, stored_filename: str) -> str:
+        """Return the safe, server-controlled path for a stored file.
+
+        The stored_filename is validated to contain no path separators so the
+        result can never escape the execution's private files directory.
+        """
+        if "/" in stored_filename or "\\" in stored_filename:
+            raise ValidationError("Stored filename must not contain path separators.")
+        return os.path.join(self.files_dir, stored_filename)
+
+    def get_file_url_metadata(self, stored_filename: str) -> dict:
+        """Return safe metadata (never absolute filesystem path) for a file."""
+        return {
+            "stored_name": stored_filename,
+        }
+
+
+class ExecutionFile(models.Model):
+    """Tracks an uploaded file belonging to a single RobotExecution.
+
+    Files are never stored inside RobotExecution.inputs JSONField.  This model
+    provides database-backed tracking for cleanup, security, and auditing while
+    the actual bytes live in the execution's private files directory under a
+    server-generated filename.
+    """
+
+    execution = models.ForeignKey(
+        RobotExecution,
+        on_delete=models.CASCADE,
+        related_name="execution_files",
+    )
+    form_name = models.CharField(max_length=100)
+    original_filename = models.CharField(max_length=255)
+    stored_filename = models.CharField(max_length=255)
+    file_size = models.PositiveBigIntegerField()
+    content_type = models.CharField(max_length=100, blank=True)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("execution", "form_name")
+        ordering = ["-uploaded_at"]
+
+    def __str__(self):
+        return f"{self.execution_id}:{self.form_name}={self.original_filename}"
+
+    @property
+    def safe_stored_path(self):
+        """Server-controlled path to the stored file (relative to BASE_DIR)."""
+        return self.execution.file_path(self.stored_filename)
+
+    def delete_stored_file(self):
+        """Remove the stored file from disk if it exists."""
+        try:
+            if os.path.exists(self.safe_stored_path):
+                os.remove(self.safe_stored_path)
+        except OSError:
+            # Best-effort cleanup; never raise from deletion.
+            pass
+
+    def delete(self, *args, **kwargs):
+        """Delete the stored file from disk before removing the DB record."""
+        self.delete_stored_file()
+        super().delete(*args, **kwargs)
 
