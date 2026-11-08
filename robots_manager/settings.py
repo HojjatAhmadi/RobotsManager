@@ -118,6 +118,12 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
+        'TEST': {
+            # Busy timeout (seconds) so concurrent writer threads in
+            # concurrency tests wait for the SQLite lock instead of failing
+            # immediately with "database is locked".
+            'OPTIONS': {'timeout': 30},
+        },
     }
 }
 
