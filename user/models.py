@@ -4,6 +4,6 @@ from django.db import models
 # Create your models here.
 class User(AbstractUser):
     """this model handle user custom information"""
-    roles = models.ManyToManyField("role.Role", blank=True)
+    roles = models.OneToOneField("role.Role", blank=True, on_delete=models.CASCADE)
 
     REQUIRED_FIELDS = []

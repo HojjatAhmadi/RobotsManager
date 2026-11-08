@@ -8,6 +8,6 @@ class UserSerializer(ModelSerializer):
         model = User
         fields = (
             'id', 'username', 'email', 'first_name', 'last_name',
-            'is_staff', 'is_superuser', 'is_active'
+            'is_staff', 'is_superuser', 'is_active', 'roles'
         )
         read_only_fields = ('id',)
