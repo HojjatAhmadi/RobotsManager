@@ -30,6 +30,6 @@ def test_links_robot(driver, url):
         driver.quit()
 
 
-if __name__ == "__main__":
-    driver = webdriver.Chrome()
-    test_links_robot(driver, "https://en.wikipedia.org/wiki/Data_structure")
+# if __name__ == "__main__":
+#     driver = webdriver.Chrome()
+#     test_links_robot(driver, "https://en.wikipedia.org/wiki/Data_structure")
