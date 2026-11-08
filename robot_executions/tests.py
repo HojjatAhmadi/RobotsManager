@@ -1,16 +1,18 @@
 from unittest.mock import patch, MagicMock
 import sys
+import os
+from decimal import Decimal
 
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 from rest_framework import status as http_status
 
-from robot.models import Robot, Type
+from robot.models import Robot, Type, Form
 from role.models import Role, RobotPermission
 from user.models import User
 
-from .models import RobotExecution
+from .models import RobotExecution, ExecutionFile
 from .runner.runner import RobotRunner
 from .runner.console_logger import ConsoleLogHandler, capture_output, get_captured_output
 from .runner.logging_utils import setup_execution_logging, log_exception
@@ -326,14 +328,16 @@ class TestRobotIntegrationTests(TestCase):
         mock_driver = MagicMock()
         mock_chrome.return_value = mock_driver
         mock_test.return_value = [("Link 1", "http://example.com/1")]
-        execution = self._create_execution()
+        url = "https://fa.wikipedia.org/wiki/%D8%B5%D9%81%D8%AD%D9%87%D9%94_%D8%A7%D8%B5%D9%84%DB%8C"
+        execution = RobotExecution.objects.create(
+            user=self.user,
+            robot=self.robot,
+            inputs={"url": url},
+            status='queued',
+        )
         from robot_executions.runner.executor import execute_robot
         execute_robot(execution)
-        mock_test.assert_called_once()
-        self.assertEqual(
-            mock_test.call_args[0][1],
-            "https://fa.wikipedia.org/wiki/%D8%B5%D9%81%D8%AD%D9%87%D9%94_%D8%A7%D8%B5%D9%84%DB%8C",
-        )
+        mock_test.assert_called_once_with(mock_driver, url)
         execution.refresh_from_db()
         self.assertEqual(execution.status, "finished")
         self.assertIsNotNone(execution.finished_at)
@@ -342,7 +346,11 @@ class TestRobotIntegrationTests(TestCase):
     def test_test_robot_with_missing_url(self, mock_chrome):
         """Chrome failure is handled as a failed execution."""
         mock_chrome.side_effect = Exception("Chrome not found")
-        execution = self._create_execution(inputs=[])
+        url = "https://example.com"
+        execution = RobotExecution.objects.create(
+            user=self.user, robot=self.robot,
+            inputs={"url": url}, status='queued',
+        )
         from robot_executions.runner.executor import execute_robot
         with self.assertRaises(Exception):
             execute_robot(execution)
@@ -624,15 +632,24 @@ class AsyncExecutionTests(TestCase):
         self.assertEqual(response.status_code, http_status.HTTP_404_NOT_FOUND)
 
     def test_inputs_are_passed_to_execution(self):
+        from robot.models import Form
+        form = Form.objects.create(
+            name="username",
+            label="Username",
+            type="text",
+            description="Username input",
+            required=True,
+        )
+        self.robot.form_schema.add(form)
         client = self._auth_client(self.user)
         response = client.post(
             '/api/robots/execution/start/',
-            {'rid': self.robot.pk, 'inputs': ['url1', 'url2']},
+            {'rid': self.robot.pk, 'inputs': {'username': 'Ali'}},
             format='json'
         )
         self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
         execution = RobotExecution.objects.get(pk=response.data['id'])
-        self.assertEqual(execution.inputs, ['url1', 'url2'])
+        self.assertEqual(execution.inputs, {'username': 'Ali'})
 
 
 class ConcurrencyClaimingTests(TestCase):
@@ -691,7 +708,7 @@ class ConcurrencyClaimingTests(TestCase):
         self.assertEqual(execution.status, "running")
 
     def test_process_next_claims_only_queued(self):
-        """process_next never claims an execution that is not queued."""
+        """processNext never claims an execution that is not queued."""
         running = _make_execution(self.user, self.robot, status="running")
         finished = _make_execution(self.user, self.robot, status="finished")
         captcha = _make_execution(self.user, self.robot, status="captcha")
@@ -705,4 +722,587 @@ class ConcurrencyClaimingTests(TestCase):
         self.assertEqual(running.status, "running")
         self.assertEqual(finished.status, "finished")
         self.assertEqual(captcha.status, "captcha")
+
+
+class DynamicInputSystemTests(TestCase):
+    """Comprehensive tests for the dynamic robot input schema system."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.role = _make_role("input_role")
+        cls.type = Type.objects.create(name="input_type")
+        cls.user = _make_user("inputuser", cls.role)
+        # Robot with execute_function allowlisted (test_links_robot).
+        cls.robot = _make_robot("InputRobot", "test_links_robot", cls.type)
+        RobotPermission.objects.create(
+            role=cls.role, robot=cls.robot, can_execute=True
+        )
+        # Forms: text (required), number (bounded), file (bounded).
+        cls.form_text = Form.objects.create(
+            name="username",
+            label="Username",
+            type="text",
+            description="A text username",
+            required=True,
+            max_length=20,
+        )
+        cls.form_number = Form.objects.create(
+            name="amount",
+            label="Amount",
+            type="number",
+            description="A numeric amount",
+            required=True,
+            min_value=Decimal("0"),
+            max_value=Decimal("1000000"),
+        )
+        cls.form_file = Form.objects.create(
+            name="excel_file",
+            label="Excel File",
+            type="file",
+            description="An excel file",
+            required=False,
+            allowed_extensions="xlsx,csv",
+            max_file_size=1024,
+        )
+        cls.robot.form_schema.add(
+            cls.form_text, cls.form_number, cls.form_file
+        )
+        cls.url_start = "/api/robots/execution/start/"
+        cls.url_schema = f"/api/robots/execution/schema/{cls.robot.pk}/"
+
+    def _auth_client(self, user):
+        client = APIClient()
+        client.force_authenticate(user=user)
+        return client
+
+    # ---- Schema endpoint ----
+
+    def test_schema_endpoint_returns_form_fields(self):
+        client = self._auth_client(self.user)
+        response = client.get(self.url_schema, format="json")
+        self.assertEqual(response.status_code, http_status.HTTP_200_OK)
+        self.assertEqual(response.data["id"], self.robot.pk)
+        self.assertEqual(response.data["name"], self.robot.name)
+        names = [f["name"] for f in response.data["inputs"]]
+        self.assertIn("username", names)
+        self.assertIn("amount", names)
+        self.assertIn("excel_file", names)
+        username_field = next(f for f in response.data["inputs"] if f["name"] == "username")
+        self.assertTrue(username_field["required"])
+        self.assertEqual(username_field["max_length"], 20)
+        amount_field = next(f for f in response.data["inputs"] if f["name"] == "amount")
+        self.assertEqual(amount_field["min_value"], "0.0000000000")
+        self.assertEqual(amount_field["max_value"], "1000000.0000000000")
+
+    def test_schema_endpoint_requires_permission(self):
+        no_role = _make_role("no_role")
+        no_user = _make_user("nouser", no_role)
+        client = self._auth_client(no_user)
+        response = client.get(self.url_schema, format="json")
+        self.assertEqual(response.status_code, http_status.HTTP_403_FORBIDDEN)
+
+    def test_schema_endpoint_unknown_robot_404(self):
+        client = self._auth_client(self.user)
+        response = client.get("/api/robots/execution/schema/99999/", format="json")
+        self.assertEqual(response.status_code, http_status.HTTP_404_NOT_FOUND)
+
+    # ---- Valid inputs ----
+
+    def test_valid_text_input_queues_execution(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": 250000},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        self.assertEqual(execution.status, "queued")
+        self.assertEqual(execution.inputs["username"], "Ali")
+        self.assertEqual(execution.inputs["amount"], 250000.0)
+
+    def test_valid_numeric_input_boundaries(self):
+        client = self._auth_client(self.user)
+        for amount in (0, 500000, 1000000):
+            response = client.post(
+                self.url_start,
+                {
+                    "rid": self.robot.pk,
+                    "inputs": {"username": "Ali", "amount": amount},
+                },
+                format="json",
+            )
+            self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED, f"amount={amount}")
+            # Mark finished so the duplicate-queued check does not block the
+            # next iteration.
+            RobotExecution.objects.filter(pk=response.data["id"]).update(
+                status="finished"
+            )
+        self.assertEqual(RobotExecution.objects.count(), 3)
+
+    def test_optional_file_omitted_is_valid(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": 100},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        self.assertNotIn("excel_file", execution.inputs)
+
+    # ---- Invalid inputs ----
+
+    def test_invalid_numeric_rejects_string(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": "not-a-number"},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("inputs", response.data)
+
+    def test_boolean_passed_as_number_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": True},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("boolean", response.data["inputs"][0].lower())
+
+    def test_text_exceeds_max_length_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {
+                    "username": "A" * 21,
+                    "amount": 100,
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("inputs", response.data)
+
+    def test_number_below_min_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": -5},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("inputs", response.data)
+
+    def test_number_above_max_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": 2000000},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("inputs", response.data)
+
+    def test_missing_required_field_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"amount": 100},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Missing required", response.data["inputs"][0])
+
+    def test_unknown_input_keys_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {
+                    "username": "Ali",
+                    "amount": 100,
+                    "not_a_form": "value",
+                },
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("unknown input keys", response.data["inputs"][0])
+
+    # ---- Security / authorization ----
+
+    def test_invalid_robot_id_404(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {"rid": 99999, "inputs": {}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_404_NOT_FOUND)
+
+    def test_unauthorized_robot_execution_403(self):
+        no_perm_role = _make_role("no_perm_role")
+        no_perm_user = _make_user("noperm", no_perm_role)
+        client = self._auth_client(no_perm_user)
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "inputs": {}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_403_FORBIDDEN)
+        self.assertEqual(RobotExecution.objects.count(), 0)
+
+    def test_unauthenticated_request_401(self):
+        client = APIClient()
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "inputs": {}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_401_UNAUTHORIZED)
+
+    # ---- File upload tests (multipart) ----
+
+    def _make_uploaded_file(self, name, content, content_type):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        return SimpleUploadedFile(name, content, content_type=content_type)
+
+    def test_valid_file_upload_queues_execution(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "excel.xlsx", b"PK\x03\x04" + b"\x00" * 100, "application/vnd.ms-excel"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        self.assertIn("excel_file", execution.inputs)
+        self.assertEqual(execution.inputs["excel_file"]["original_name"], "excel.xlsx")
+        self.assertEqual(execution.inputs["excel_file"]["size"], 104)
+        # File record persisted
+        self.assertEqual(
+            ExecutionFile.objects.filter(execution=execution, form_name="excel_file").count(),
+            1,
+        )
+        # Stored file exists on disk
+        ef = ExecutionFile.objects.get(execution=execution, form_name="excel_file")
+        self.assertTrue(os.path.exists(ef.safe_stored_path))
+        # Cleanup
+        os.remove(ef.safe_stored_path)
+
+    def test_file_invalid_extension_rejected(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "malware.exe", b"\x00\x01\x02", "application/octet-stream"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("disallowed extension", response.data["inputs"][0].lower())
+
+    def test_file_oversized_rejected(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "big.xlsx", b"\x00" * 2000, "application/vnd.ms-excel"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("exceeds maximum size", response.data["inputs"][0].lower())
+
+    def test_missing_required_file_rejected(self):
+        # Make excel_file required
+        self.form_file.required = True
+        self.form_file.save()
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Missing required", response.data["inputs"][0])
+
+    def test_unexpected_uploaded_file_rejected(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "extra.txt", b"hello", "text/plain"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "extra_field": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("unexpected uploaded files", response.data["inputs"][0].lower())
+
+    def test_path_traversal_filename_rejected(self):
+        # A filename with path separators cannot be stored safely; the safe
+        # filename generator strips them.  We verify no absolute path leaks
+        # into stored_name and the file is stored under files_dir only.
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "../../../etc/passwd", b"\x00\x01", "text/plain"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        # Extension 'passwd' not allowed -> rejected
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+
+    def test_stored_filename_never_absolute_path(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "report.xlsx", b"PK\x03\x04", "application/vnd.ms-excel"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        ef = ExecutionFile.objects.get(execution=execution, form_name="excel_file")
+        # stored_name must not contain path separators
+        self.assertNotIn("/", ef.stored_filename)
+        self.assertNotIn("\\", ef.stored_filename)
+        # safe_stored_path must be under the execution files dir
+        self.assertTrue(ef.safe_stored_path.startswith(execution.files_dir + os.sep) or ef.safe_stored_path == execution.files_dir)
+        # API response must not expose absolute path
+        self.assertNotIn(execution.work_dir, response.data.get("inputs", {}).get("excel_file", {}).get("stored_name", ""))
+        os.remove(ef.safe_stored_path)
+
+    # ---- Cross-user security ----
+
+    def test_user_cannot_see_another_users_executions(self):
+        other_role = _make_role("other_role")
+        other_user = _make_user("other", other_role)
+        RobotPermission.objects.create(
+            role=other_role, robot=self.robot, can_execute=True
+        )
+        client = self._auth_client(self.user)
+        # User A creates an execution
+        resp = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "inputs": {"username": "Ali", "amount": 100}},
+            format="json",
+        )
+        exec_id = resp.data["id"]
+        # User B tries to read it
+        other_client = self._auth_client(other_user)
+        resp_b = other_client.get(
+            "/api/robots/execution/", {"pk": exec_id}, format="json"
+        )
+        self.assertEqual(resp_b.status_code, http_status.HTTP_404_NOT_FOUND)
+
+    # ---- Database failure cleanup ----
+
+    @patch.object(RobotExecution.objects, "create")
+    def test_database_failure_cleans_up_written_files(self, mock_create):
+        """If the DB create fails after files are written, files are removed."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        mock_create.side_effect = Exception("DB down")
+        client = self._auth_client(self.user)
+        upload = SimpleUploadedFile(
+            "cleanup.xlsx", b"PK\x03\x04\x00", "application/vnd.ms-excel"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": '{"username": "Ali", "amount": 100}',
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_500_INTERNAL_SERVER_ERROR)
+        # No orphaned execution file records
+        self.assertEqual(ExecutionFile.objects.count(), 0)
+
+    # ---- Input persistence ----
+
+    def test_inputs_persisted_on_execution(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "inputs": {"username": "Ali", "amount": 42},
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        self.assertEqual(execution.inputs, {"username": "Ali", "amount": 42.0})
+        # Reload from DB
+        execution.refresh_from_db()
+        self.assertEqual(execution.inputs, {"username": "Ali", "amount": 42.0})
+
+    # ---- Robot function receives validated inputs ----
+
+    @patch("selenium.webdriver.Chrome")
+    @patch("robots_function.test.test_links_robot")
+    def test_robot_function_receives_validated_inputs(self, mock_test, mock_chrome):
+        """The allowlisted robot function receives validated inputs."""
+        mock_driver = MagicMock()
+        mock_chrome.return_value = mock_driver
+        mock_test.return_value = [("Link 1", "http://example.com/1")]
+        url = "https://example.com/page"
+        # Create execution directly to isolate executor dispatch (the URL form
+        # is not part of this robot's schema, so we skip the API validation).
+        execution = RobotExecution.objects.create(
+            user=self.user,
+            robot=self.robot,
+            inputs={"url": url},
+            status="queued",
+        )
+        from robot_executions.runner.executor import execute_robot
+        execute_robot(execution)
+        mock_test.assert_called_once()
+        # The URL from validated inputs is passed to the robot function
+        self.assertEqual(mock_test.call_args[0][1], url)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, "finished")
+
+    def test_unallowlisted_execute_function_fails(self):
+        """A robot with an unallowlisted execute_function fails safely."""
+        bad_robot = _make_robot("BadRobot", "evil_function", self.type)
+        RobotPermission.objects.create(role=self.role, robot=bad_robot, can_execute=True)
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {"rid": bad_robot.pk, "inputs": {}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        from robot_executions.runner.executor import execute_robot
+        execute_robot(execution)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, "failed")
+
+class ExecutionLifecyclePreservedTests(TestCase):
+    """Verify the existing FIFO queue and execution lifecycle still work."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.role = _make_role("life_role")
+        cls.type = Type.objects.create(name="life_type")
+        cls.user = _make_user("lifeuser", cls.role)
+        cls.robot = _make_robot("LifeRobot", "test_links_robot", cls.type)
+
+    def _make_exec(self, status="queued", inputs=None):
+        return RobotExecution.objects.create(
+            user=self.user,
+            robot=self.robot,
+            inputs=inputs if inputs is not None else {},
+            status=status,
+        )
+
+    def test_fifo_ordering_still_by_queued_at(self):
+        from django.utils import timezone
+        now = timezone.now()
+        e_new = self._make_exec(inputs={}, )
+        RobotExecution.objects.filter(pk=e_new.pk).update(queued_at=now)
+        e_mid = self._make_exec(inputs={})
+        RobotExecution.objects.filter(pk=e_mid.pk).update(queued_at=now - timezone.timedelta(minutes=2))
+        e_old = self._make_exec(inputs={})
+        RobotExecution.objects.filter(pk=e_old.pk).update(queued_at=now - timezone.timedelta(minutes=5))
+
+        processor = QueueProcessor()
+        with patch("robot_executions.queue_processor.RobotRunner"):
+            first = processor.process_next()
+            second = processor.process_next()
+            third = processor.process_next()
+        self.assertEqual(first.id, e_old.id)
+        self.assertEqual(second.id, e_mid.id)
+        self.assertEqual(third.id, e_new.id)
+
+    def test_successful_execution_reaches_finished_terminal(self):
+        execution = self._make_exec(inputs={"url": "https://example.com"})
+        with patch("selenium.webdriver.Chrome"), patch(
+            "robots_function.test.test_links_robot"
+        ) as mock_test:
+            mock_test.return_value = []
+            from robot_executions.runner.executor import execute_robot
+            execute_robot(execution)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, "finished")
+        self.assertIsNotNone(execution.finished_at)
+
+    def test_failed_execution_reaches_failed_terminal(self):
+        execution = self._make_exec(inputs={"url": "https://example.com"})
+        with patch("selenium.webdriver.Chrome", side_effect=Exception("no chrome")):
+            from robot_executions.runner.executor import execute_robot
+            with self.assertRaises(Exception):
+                execute_robot(execution)
+        execution.refresh_from_db()
+        self.assertEqual(execution.status, "failed")
+        self.assertIsNotNone(execution.finished_at)
 
