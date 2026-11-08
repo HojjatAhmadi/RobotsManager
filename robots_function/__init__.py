@@ -1,3 +1,1 @@
-from . import amozeshyar
-from . import nezam
-from . import paziresh
+from . import test
