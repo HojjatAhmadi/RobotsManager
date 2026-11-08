@@ -24,7 +24,7 @@ class Robot(models.Model):
     description = models.TextField()
     type = models.ForeignKey(Type, on_delete=models.CASCADE)
     form_schema = models.ManyToManyField(Form, blank=True)
-    execute_function = models.CharField(max_length=255)
+    execute_function = models.CharField(max_length=255, blank=True, default="", null=True)
 
 
     def __str__(self):
