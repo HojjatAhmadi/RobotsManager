@@ -1078,6 +1078,32 @@ class DynamicInputSystemTests(TestCase):
             )
             self.assertIn("amount", str(response.data))
 
+    def test_overflowing_json_number_rejected(self):
+        unbounded_number = Form.objects.create(
+            name="unbounded_number",
+            label="Unbounded number",
+            type="number",
+            required=False,
+        )
+        self.robot.form_schema.add(unbounded_number)
+        client = self._auth_client(self.user)
+        body = (
+            f'{{"rid": {self.robot.pk}, "forms": ['
+            '{"name": "username", "type": "text", "value": "Ali"},'
+            '{"name": "amount", "type": "number", "value": 100},'
+            '{"name": "unbounded_number", "type": "number", "value": 1e1000}'
+            "]}"
+        )
+        response = client.generic(
+            "POST",
+            self.url_start,
+            body,
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("unbounded_number", str(response.data))
+        self.assertEqual(RobotExecution.objects.count(), 0)
+
     def test_missing_value_in_required_form_rejected(self):
         client = self._auth_client(self.user)
         response = client.post(
@@ -1266,6 +1292,7 @@ class DynamicInputSystemTests(TestCase):
                 "forms": json.dumps([
                     {"name": "username", "type": "text", "value": "Ali"},
                     {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
                 ]),
                 "excel_file": upload,
             },
@@ -1286,6 +1313,7 @@ class DynamicInputSystemTests(TestCase):
                 "forms": json.dumps([
                     {"name": "username", "type": "text", "value": "Ali"},
                     {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
                 ]),
                 "excel_file": upload,
             },
