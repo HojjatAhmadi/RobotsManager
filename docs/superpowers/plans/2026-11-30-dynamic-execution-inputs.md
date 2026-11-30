@@ -24,7 +24,7 @@
 ## Review Focus
 
 - A duplicate `name` in `forms` must fail rather than silently overwrite the first item; test duplicate names in the API test task.
-- JSON `NaN`/`Infinity` and booleans must not pass numeric validation; test both invalid numeric representations in the API test task.
+- Numeric strings `"NaN"`/`"Infinity"` and booleans must not pass numeric validation; test those invalid values in the API test task. Raw `NaN`/`Infinity` tokens are invalid JSON and are rejected by DRF's parser before field validation.
 - A file item and upload must correspond one-to-one; test a missing required file, duplicate upload parts, file bytes on a non-file field, and unknown upload name in the multipart tests.
 - Optional values omitted from the request must remain absent in persisted inputs; test optional file and optional text omission.
 - Malformed multipart `forms` JSON and unknown top-level request keys must produce clear 400 errors; test in the serializer/view integration task.
@@ -58,7 +58,7 @@ For multipart requests, replace the `inputs` string with a JSON string containin
 
 - [ ] **Step 2: Add focused invalid-request tests**
 
-Add API tests for missing `rid` (400), nonexistent robot (404), missing required item, unknown form name, duplicate names, mismatched submitted type, non-string text, numeric string, boolean, `NaN`/`Infinity`, out-of-range numbers, malformed item keys, non-list `forms`, malformed multipart `forms` JSON, and unknown top-level keys. Assert the error identifies the relevant field or item and no `RobotExecution` is created. For non-finite numbers, send raw JSON text produced by `json.dumps(payload, allow_nan=True)` using `client.generic`; import `json` in `tests.py`.
+Add API tests for missing `rid` (400), nonexistent robot (404), missing required item, unknown form name, duplicate names, mismatched submitted type, non-string text, numeric string, boolean, `"NaN"`/`"Infinity"` strings, out-of-range numbers, malformed item keys, non-list `forms`, malformed multipart `forms` JSON, and unknown top-level keys. Assert the error identifies the relevant field or item and no `RobotExecution` is created. Raw non-finite JSON tokens are not valid JSON and are rejected before this serializer's field validation.
 
 ```python
 response = client.post(
