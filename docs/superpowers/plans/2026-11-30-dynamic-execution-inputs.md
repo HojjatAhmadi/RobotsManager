@@ -288,7 +288,7 @@ git commit -m "feat: establish backend version 0.1.0" -m "Co-authored-by: Copilo
 
 - [ ] **Step 1: Run the targeted execution and robot tests**
 
-Run: `.\.venv\Scripts\python.exe manage.py test robot_executions robot -v 2`
+Run: `.\.venv\Scripts\python.exe manage.py test robot_executions.tests robot.tests -v 2`
 
 Expected: all relevant backend execution, form-schema, permission, file, queue, runner, and robot tests pass.
 
