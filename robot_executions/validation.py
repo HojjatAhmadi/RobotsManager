@@ -11,7 +11,7 @@ to the execution's private ``files/`` directory by the caller (within a
 transaction) so filesystem writes can be compensated on database failure.
 """
 
-import json
+import math
 import os
 import re
 import uuid
@@ -42,60 +42,8 @@ class InputValidationError(ValidationError):
     """Raised when input validation fails with a field-keyed error dict."""
 
 
-def _field_error(message):
-    return {"inputs": message}
-
-
-def parse_inputs_payload(request):
-    """Extract raw text/number inputs and uploaded files from a request.
-
-    Supports two content types:
-
-    * ``application/json``: ``inputs`` is a JSON object in the body.
-    * ``multipart/form-data``: ``inputs`` is a JSON string form field and
-      file fields are supplied as ``request.FILES`` keyed by ``Form.name``.
-
-    Returns a tuple ``(raw_inputs, uploaded_files)`` where ``raw_inputs`` is a
-    dict of form name -> primitive value and ``uploaded_files`` is a dict of
-    form name -> UploadedFile.
-    """
-    raw_inputs = {}
-    uploaded_files = {}
-
-    content_type = request.content_type or ""
-    if "multipart/form-data" in content_type:
-        inputs_raw = request.data.get("inputs")
-        if inputs_raw is not None:
-            if isinstance(inputs_raw, str):
-                try:
-                    parsed = json.loads(inputs_raw)
-                except (json.JSONDecodeError, ValueError) as exc:
-                    raise InputValidationError(
-                        _field_error(f"inputs is not valid JSON: {exc}")
-                    )
-            elif isinstance(inputs_raw, dict):
-                parsed = inputs_raw
-            else:
-                raise InputValidationError(
-                    _field_error("inputs must be a JSON object.")
-                )
-            if not isinstance(parsed, dict):
-                raise InputValidationError(
-                    _field_error("inputs must be a JSON object.")
-                )
-            raw_inputs = parsed
-
-        for field_name, upload in request.FILES.items():
-            uploaded_files[field_name] = upload
-    else:
-        data = request.data or {}
-        raw_inputs = data.get("inputs", {})
-        if not isinstance(raw_inputs, dict):
-            raise InputValidationError(
-                _field_error("inputs must be a JSON object.")
-            )
-
-    return raw_inputs, uploaded_files
+def _form_error(form_name, message):
+    return {"forms": f"Input '{form_name}': {message}"}
 
 
 def _safe_stored_filename(original_filename: str) -> str:
@@ -142,8 +90,8 @@ def _validate_file_content(upload, allowed_extensions):
     )
 
 
-def validate_inputs(robot, raw_inputs, uploaded_files):
-    """Validate inputs and files against the robot's form schema.
+def validate_form_values(robot, submitted_forms, uploaded_files):
+    """Validate submitted form items and files against a robot's schema.
 
     This performs pure validation (no filesystem writes).  It returns:
 
@@ -155,59 +103,100 @@ def validate_inputs(robot, raw_inputs, uploaded_files):
       ``form_name``, ``upload``, ``stored_name`` describing files the caller
       must write to the execution's private directory.
 
-    Raises ``InputValidationError`` with a field-keyed error dict on any
-    validation failure.  No files are written to disk here, so there is
-    nothing to clean up on validation failure.
+    Raises ``InputValidationError`` with a field-specific error on any
+    validation failure. No files are written here.
     """
     schema = list(robot.form_schema.all())
     schema_by_name = {form.name: form for form in schema}
+    submitted_by_name = {}
 
-    unknown_keys = [key for key in raw_inputs.keys() if key not in schema_by_name]
-    unknown_upload_keys = [key for key in uploaded_files.keys() if key not in schema_by_name]
-    if unknown_keys or unknown_upload_keys:
-        details = []
-        if unknown_keys:
-            details.append(f"unknown input keys: {', '.join(sorted(unknown_keys))}")
-        if unknown_upload_keys:
-            details.append(
-                f"unexpected uploaded files: {', '.join(sorted(unknown_upload_keys))}"
+    for item in submitted_forms:
+        name = item["name"]
+        if name in submitted_by_name:
+            raise InputValidationError(
+                _form_error(name, "the form field was submitted more than once.")
             )
-        raise InputValidationError(_field_error("; ".join(details)))
+        if name not in schema_by_name:
+            raise InputValidationError(_form_error(name, "unknown form field."))
+        submitted_by_name[name] = item
+
+    unknown_uploads = set(uploaded_files) - set(schema_by_name)
+    if unknown_uploads:
+        name = sorted(unknown_uploads)[0]
+        raise InputValidationError(_form_error(name, "unexpected file upload."))
 
     validated = {}
     file_write_instructions = []
 
     for form in schema:
-        value = raw_inputs.get(form.name, None)
-        upload = uploaded_files.get(form.name, None)
-
-        if form.required and value is None and upload is None:
+        item = submitted_by_name.get(form.name)
+        if hasattr(uploaded_files, "getlist"):
+            field_uploads = uploaded_files.getlist(form.name)
+        else:
+            upload = uploaded_files.get(form.name)
+            field_uploads = upload if isinstance(upload, list) else (
+                [upload] if upload is not None else []
+            )
+        if len(field_uploads) > 1:
             raise InputValidationError(
-                _field_error(
-                    f"Missing required input '{form.name}' ({form.label})."
+                _form_error(form.name, "multiple files were submitted.")
+            )
+        upload = field_uploads[0] if field_uploads else None
+
+        if item is not None and item["type"] != form.type:
+            raise InputValidationError(
+                _form_error(
+                    form.name,
+                    f"type must be '{form.type}', not '{item['type']}'.",
                 )
             )
 
+        if form.type == "file":
+            if upload is not None and item is None:
+                raise InputValidationError(
+                    _form_error(form.name, "file upload requires a matching forms item.")
+                )
+            if item is not None and "value" in item:
+                raise InputValidationError(
+                    _form_error(form.name, "file data must be uploaded as a file.")
+                )
+            if upload is None:
+                if form.required:
+                    raise InputValidationError(
+                        _form_error(form.name, "a file is required.")
+                    )
+                continue
+            file_ref = _validate_file_metadata(form, upload)
+            validated[form.name] = file_ref
+            file_write_instructions.append(
+                {
+                    "form_name": form.name,
+                    "upload": upload,
+                    "stored_name": file_ref["stored_name"],
+                }
+            )
+            continue
+
+        if upload is not None:
+            raise InputValidationError(
+                _form_error(form.name, "a file upload is not valid for this field.")
+            )
+
+        if item is None or item.get("value") is None:
+            if form.required:
+                raise InputValidationError(
+                    _form_error(form.name, "a value is required.")
+                )
+            continue
+
+        value = item["value"]
         if form.type == "text":
             validated[form.name] = _validate_text(form, value)
         elif form.type == "number":
             validated[form.name] = _validate_number(form, value)
-        elif form.type == "file":
-            file_ref = _validate_file_metadata(form, upload)
-            if file_ref is not None:
-                validated[form.name] = file_ref
-                file_write_instructions.append(
-                    {
-                        "form_name": form.name,
-                        "upload": upload,
-                        "stored_name": file_ref["stored_name"],
-                    }
-                )
         else:
             raise InputValidationError(
-                _field_error(
-                    f"Unsupported input type '{form.type}' for '{form.name}'."
-                )
+                _form_error(form.name, f"unsupported configured type '{form.type}'.")
             )
 
     return validated, file_write_instructions
@@ -218,16 +207,14 @@ def _validate_text(form, value):
         return None
     if not isinstance(value, str):
         raise InputValidationError(
-            {"inputs": f"Input '{form.name}' must be a text string."}
+            _form_error(form.name, "must be a text string.")
         )
     if form.max_length is not None and len(value) > form.max_length:
         raise InputValidationError(
-            {
-                "inputs": (
-                    f"Input '{form.name}' exceeds maximum length of "
-                    f"{form.max_length} characters."
-                )
-            }
+            _form_error(
+                form.name,
+                f"exceeds maximum length of {form.max_length} characters.",
+            )
         )
     return value
 
@@ -237,22 +224,36 @@ def _validate_number(form, value):
         return None
     if isinstance(value, bool):
         raise InputValidationError(
-            {"inputs": f"Input '{form.name}' must be a number, not a boolean."}
+            _form_error(form.name, "must be a number, not a boolean.")
         )
     if not isinstance(value, (int, float)):
         raise InputValidationError(
-            {"inputs": f"Input '{form.name}' must be a number."}
+            _form_error(form.name, "must be a number.")
         )
-    num = Decimal(str(value))
+    try:
+        num = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise InputValidationError(
+            _form_error(form.name, "must be a valid number.")
+        ) from exc
+    if not num.is_finite():
+        raise InputValidationError(
+            _form_error(form.name, "must be a finite number.")
+        )
     if form.min_value is not None and num < form.min_value:
         raise InputValidationError(
-            {"inputs": f"Input '{form.name}' must be at least {form.min_value}."}
+            _form_error(form.name, f"must be at least {form.min_value}.")
         )
     if form.max_value is not None and num > form.max_value:
         raise InputValidationError(
-            {"inputs": f"Input '{form.name}' must be at most {form.max_value}."}
+            _form_error(form.name, f"must be at most {form.max_value}.")
         )
-    return float(num)
+    normalized = float(num)
+    if not math.isfinite(normalized):
+        raise InputValidationError(
+            _form_error(form.name, "must be a finite number.")
+        )
+    return normalized
 
 
 def _validate_file_metadata(form, upload):
@@ -273,29 +274,26 @@ def _validate_file_metadata(form, upload):
         ext = ""
     if allowed_extensions and ext not in allowed_extensions:
         raise InputValidationError(
-            {
-                "inputs": (
-                    f"File '{form.name}' has disallowed extension '.{ext}'. "
-                    f"Allowed: {', '.join(allowed_extensions) or 'none'}."
-                )
-            }
+            _form_error(
+                form.name,
+                f"file has disallowed extension '.{ext}'. "
+                f"Allowed: {', '.join(allowed_extensions) or 'none'}.",
+            )
         )
 
     if form.max_file_size is not None and upload.size > form.max_file_size:
         raise InputValidationError(
-            {
-                "inputs": (
-                    f"File '{form.name}' exceeds maximum size of "
-                    f"{form.max_file_size} bytes "
-                    f"(uploaded {upload.size} bytes)."
-                )
-            }
+            _form_error(
+                form.name,
+                f"file exceeds maximum size of {form.max_file_size} bytes "
+                f"(uploaded {upload.size} bytes).",
+            )
         )
 
     content_error = _validate_file_content(upload, allowed_extensions)
     if content_error:
         raise InputValidationError(
-            {"inputs": f"File '{form.name}': {content_error}"}
+            _form_error(form.name, content_error)
         )
 
     return {
@@ -336,7 +334,10 @@ def write_executed_files(execution, file_write_instructions):
                 except OSError:
                     pass
             raise InputValidationError(
-                {"inputs": f"Failed to store file '{instruction['form_name']}': {exc}"}
+                _form_error(
+                    instruction["form_name"],
+                    f"failed to store file: {exc}",
+                )
             )
 
         file_records.append(
