@@ -1,6 +1,7 @@
 from unittest.mock import patch, MagicMock
 import sys
 import os
+import json
 from decimal import Decimal
 
 from django.test import TestCase, TransactionTestCase
@@ -644,7 +645,12 @@ class AsyncExecutionTests(TestCase):
         client = self._auth_client(self.user)
         response = client.post(
             '/api/robots/execution/start/',
-            {'rid': self.robot.pk, 'inputs': {'username': 'Ali'}},
+            {
+                'rid': self.robot.pk,
+                'forms': [
+                    {'name': 'username', 'type': 'text', 'value': 'Ali'},
+                ],
+            },
             format='json'
         )
         self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
@@ -775,6 +781,12 @@ class DynamicInputSystemTests(TestCase):
         client.force_authenticate(user=user)
         return client
 
+    def _required_forms(self):
+        return [
+            {"name": "username", "type": "text", "value": "Ali"},
+            {"name": "amount", "type": "number", "value": 100},
+        ]
+
     # ---- Schema endpoint ----
 
     def test_schema_endpoint_returns_form_fields(self):
@@ -814,7 +826,10 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": 250000},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 250000},
+                ],
             },
             format="json",
         )
@@ -831,7 +846,10 @@ class DynamicInputSystemTests(TestCase):
                 self.url_start,
                 {
                     "rid": self.robot.pk,
-                    "inputs": {"username": "Ali", "amount": amount},
+                    "forms": [
+                        {"name": "username", "type": "text", "value": "Ali"},
+                        {"name": "amount", "type": "number", "value": amount},
+                    ],
                 },
                 format="json",
             )
@@ -849,7 +867,10 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": 100},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
             },
             format="json",
         )
@@ -865,12 +886,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": "not-a-number"},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": "not-a-number"},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("inputs", response.data)
+        self.assertIn("amount", str(response.data))
 
     def test_boolean_passed_as_number_rejected(self):
         client = self._auth_client(self.user)
@@ -878,12 +902,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": True},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": True},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("boolean", response.data["inputs"][0].lower())
+        self.assertIn("boolean", str(response.data).lower())
 
     def test_text_exceeds_max_length_rejected(self):
         client = self._auth_client(self.user)
@@ -891,15 +918,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {
-                    "username": "A" * 21,
-                    "amount": 100,
-                },
+                "forms": [
+                    {"name": "username", "type": "text", "value": "A" * 21},
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("inputs", response.data)
+        self.assertIn("username", str(response.data))
 
     def test_number_below_min_rejected(self):
         client = self._auth_client(self.user)
@@ -907,12 +934,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": -5},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": -5},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("inputs", response.data)
+        self.assertIn("amount", str(response.data))
 
     def test_number_above_max_rejected(self):
         client = self._auth_client(self.user)
@@ -920,12 +950,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": 2000000},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 2000000},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("inputs", response.data)
+        self.assertIn("amount", str(response.data))
 
     def test_missing_required_field_rejected(self):
         client = self._auth_client(self.user)
@@ -933,29 +966,152 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"amount": 100},
+                "forms": [
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("Missing required", response.data["inputs"][0])
+        self.assertIn("username", str(response.data))
 
-    def test_unknown_input_keys_rejected(self):
+    def test_unknown_form_name_rejected(self):
         client = self._auth_client(self.user)
         response = client.post(
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {
-                    "username": "Ali",
-                    "amount": 100,
-                    "not_a_form": "value",
-                },
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "not_a_form", "type": "text", "value": "value"},
+                ],
             },
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("unknown input keys", response.data["inputs"][0])
+        self.assertIn("not_a_form", str(response.data))
+
+    def test_duplicate_form_names_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": [
+                    {"name": "username", "type": "text", "value": "first"},
+                    {"name": "username", "type": "text", "value": "second"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", str(response.data))
+        self.assertEqual(RobotExecution.objects.count(), 0)
+
+    def test_submitted_form_type_must_match_schema(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "text", "value": "100"},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("amount", str(response.data))
+
+    def test_form_item_rejects_unexpected_keys(self):
+        client = self._auth_client(self.user)
+        forms = self._required_forms()
+        forms[0]["admin"] = True
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "forms": forms},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", str(response.data))
+
+    def test_forms_must_be_a_list(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "forms": {"username": "Ali"}},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("forms", response.data)
+
+    def test_unknown_top_level_request_key_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": self._required_forms(),
+                "is_admin": True,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("is_admin", str(response.data))
+
+    def test_non_finite_numeric_strings_rejected(self):
+        client = self._auth_client(self.user)
+        for value in ("NaN", "Infinity", "-Infinity"):
+            payload = {
+                "rid": self.robot.pk,
+                "forms": self._required_forms(),
+            }
+            payload["forms"][1]["value"] = value
+            response = client.post(self.url_start, payload, format="json")
+            self.assertEqual(
+                response.status_code,
+                http_status.HTTP_400_BAD_REQUEST,
+                f"value={value}",
+            )
+            self.assertIn("amount", str(response.data))
+
+    def test_missing_value_in_required_form_rejected(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": [
+                    {"name": "username", "type": "text"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", str(response.data))
+
+    def test_omitted_optional_text_is_not_persisted(self):
+        optional_text = Form.objects.create(
+            name="nickname",
+            label="Nickname",
+            type="text",
+            description="Optional nickname",
+            required=False,
+        )
+        self.robot.form_schema.add(optional_text)
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "forms": self._required_forms()},
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        self.assertNotIn("nickname", execution.inputs)
 
     # ---- Security / authorization ----
 
@@ -963,7 +1119,7 @@ class DynamicInputSystemTests(TestCase):
         client = self._auth_client(self.user)
         response = client.post(
             self.url_start,
-            {"rid": 99999, "inputs": {}},
+            {"rid": 99999, "forms": []},
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_404_NOT_FOUND)
@@ -974,7 +1130,7 @@ class DynamicInputSystemTests(TestCase):
         client = self._auth_client(no_perm_user)
         response = client.post(
             self.url_start,
-            {"rid": self.robot.pk, "inputs": {}},
+            {"rid": self.robot.pk, "forms": []},
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_403_FORBIDDEN)
@@ -984,7 +1140,7 @@ class DynamicInputSystemTests(TestCase):
         client = APIClient()
         response = client.post(
             self.url_start,
-            {"rid": self.robot.pk, "inputs": {}},
+            {"rid": self.robot.pk, "forms": []},
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_401_UNAUTHORIZED)
@@ -1004,7 +1160,11 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
@@ -1025,6 +1185,75 @@ class DynamicInputSystemTests(TestCase):
         # Cleanup
         os.remove(ef.safe_stored_path)
 
+    def test_multipart_forms_must_be_valid_json(self):
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {"rid": self.robot.pk, "forms": "[not json"},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("forms", response.data)
+        self.assertEqual(RobotExecution.objects.count(), 0)
+
+    def test_file_item_rejects_json_value(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file(
+            "excel.xlsx", b"PK\x03\x04" + b"\x00" * 10, "application/vnd.ms-excel"
+        )
+        forms = self._required_forms() + [
+            {"name": "excel_file", "type": "file", "value": None},
+        ]
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": json.dumps(forms),
+                "excel_file": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("excel_file", str(response.data))
+
+    def test_file_upload_for_text_field_rejected(self):
+        client = self._auth_client(self.user)
+        upload = self._make_uploaded_file("username.txt", b"Ali", "text/plain")
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": json.dumps(self._required_forms()),
+                "username": upload,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("username", str(response.data))
+
+    def test_repeated_upload_for_same_field_rejected(self):
+        client = self._auth_client(self.user)
+        upload1 = self._make_uploaded_file(
+            "one.xlsx", b"PK\x03\x04", "application/vnd.ms-excel"
+        )
+        upload2 = self._make_uploaded_file(
+            "two.xlsx", b"PK\x03\x04", "application/vnd.ms-excel"
+        )
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": json.dumps(
+                    self._required_forms()
+                    + [{"name": "excel_file", "type": "file"}]
+                ),
+                "excel_file": [upload1, upload2],
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
+        self.assertIn("excel_file", str(response.data))
+
     def test_file_invalid_extension_rejected(self):
         client = self._auth_client(self.user)
         upload = self._make_uploaded_file(
@@ -1034,13 +1263,16 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("disallowed extension", response.data["inputs"][0].lower())
+        self.assertIn("disallowed extension", str(response.data).lower())
 
     def test_file_oversized_rejected(self):
         client = self._auth_client(self.user)
@@ -1051,13 +1283,16 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("exceeds maximum size", response.data["inputs"][0].lower())
+        self.assertIn("exceeds maximum size", str(response.data).lower())
 
     def test_missing_required_file_rejected(self):
         # Make excel_file required
@@ -1068,12 +1303,15 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ]),
             },
             format="multipart",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("Missing required", response.data["inputs"][0])
+        self.assertIn("excel_file", str(response.data))
 
     def test_unexpected_uploaded_file_rejected(self):
         client = self._auth_client(self.user)
@@ -1084,13 +1322,16 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ]),
                 "extra_field": upload,
             },
             format="multipart",
         )
         self.assertEqual(response.status_code, http_status.HTTP_400_BAD_REQUEST)
-        self.assertIn("unexpected uploaded files", response.data["inputs"][0].lower())
+        self.assertIn("extra_field", str(response.data).lower())
 
     def test_path_traversal_filename_rejected(self):
         # A filename with path separators cannot be stored safely; the safe
@@ -1104,7 +1345,11 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
@@ -1121,7 +1366,11 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
@@ -1150,9 +1399,16 @@ class DynamicInputSystemTests(TestCase):
         # User A creates an execution
         resp = client.post(
             self.url_start,
-            {"rid": self.robot.pk, "inputs": {"username": "Ali", "amount": 100}},
+            {
+                "rid": self.robot.pk,
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                ],
+            },
             format="json",
         )
+        self.assertEqual(resp.status_code, http_status.HTTP_202_ACCEPTED)
         exec_id = resp.data["id"]
         # User B tries to read it
         other_client = self._auth_client(other_user)
@@ -1176,7 +1432,11 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": '{"username": "Ali", "amount": 100}',
+                "forms": json.dumps([
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "excel_file", "type": "file"},
+                ]),
                 "excel_file": upload,
             },
             format="multipart",
@@ -1193,7 +1453,10 @@ class DynamicInputSystemTests(TestCase):
             self.url_start,
             {
                 "rid": self.robot.pk,
-                "inputs": {"username": "Ali", "amount": 42},
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 42},
+                ],
             },
             format="json",
         )
@@ -1208,25 +1471,37 @@ class DynamicInputSystemTests(TestCase):
 
     @patch("selenium.webdriver.Chrome")
     @patch("robots_function.test.test_links_robot")
-    def test_robot_function_receives_validated_inputs(self, mock_test, mock_chrome):
-        """The allowlisted robot function receives validated inputs."""
+    def test_api_forms_reach_robot_function_through_queue(self, mock_test, mock_chrome):
+        """The queued robot function receives validated API form values."""
         mock_driver = MagicMock()
         mock_chrome.return_value = mock_driver
         mock_test.return_value = [("Link 1", "http://example.com/1")]
         url = "https://example.com/page"
-        # Create execution directly to isolate executor dispatch (the URL form
-        # is not part of this robot's schema, so we skip the API validation).
-        execution = RobotExecution.objects.create(
-            user=self.user,
-            robot=self.robot,
-            inputs={"url": url},
-            status="queued",
+        url_form = Form.objects.create(
+            name="target_url",
+            label="Target URL",
+            type="text",
+            description="URL to visit",
+            required=True,
         )
-        from robot_executions.runner.executor import execute_robot
-        execute_robot(execution)
-        mock_test.assert_called_once()
-        # The URL from validated inputs is passed to the robot function
-        self.assertEqual(mock_test.call_args[0][1], url)
+        self.robot.form_schema.add(url_form)
+        client = self._auth_client(self.user)
+        response = client.post(
+            self.url_start,
+            {
+                "rid": self.robot.pk,
+                "forms": [
+                    {"name": "username", "type": "text", "value": "Ali"},
+                    {"name": "amount", "type": "number", "value": 100},
+                    {"name": "target_url", "type": "text", "value": url},
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
+        execution = RobotExecution.objects.get(pk=response.data["id"])
+        QueueProcessor().process_next()
+        mock_test.assert_called_once_with(mock_driver, url)
         execution.refresh_from_db()
         self.assertEqual(execution.status, "finished")
 
@@ -1237,7 +1512,7 @@ class DynamicInputSystemTests(TestCase):
         client = self._auth_client(self.user)
         response = client.post(
             self.url_start,
-            {"rid": bad_robot.pk, "inputs": {}},
+            {"rid": bad_robot.pk, "forms": []},
             format="json",
         )
         self.assertEqual(response.status_code, http_status.HTTP_202_ACCEPTED)
