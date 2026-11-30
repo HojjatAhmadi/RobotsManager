@@ -1,24 +1,26 @@
-import json
 import logging
 import os
 
 from django.conf import settings
 from django.db import transaction
 from rest_framework import status
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
-from robot.models import Robot, Form
+from robot.models import Robot
 from role.models import RobotPermission
 
 from .models import RobotExecution, ExecutionFile
 from .runner.executor import enter_date, save_captcha
 from .runner.runner import RobotRunner
-from .serializers import RobotsExecutionsSerializer, RobotInputSchemaSerializer
+from .serializers import (
+    ExecutionStartSerializer,
+    RobotsExecutionsSerializer,
+    RobotInputSchemaSerializer,
+)
 from .validation import (
     InputValidationError,
-    parse_inputs_payload,
-    validate_inputs,
     write_executed_files,
     persist_file_records,
 )
@@ -88,11 +90,6 @@ class ManageRobotsView(APIView):
         )
 
     def post(self, request, req_type='start', *args, **kwargs):
-        if not request.data.get('rid'):
-            return Response(
-                {"error": "robot ID (rid) is required"},
-                status=status.HTTP_400_BAD_REQUEST
-            )
         user = request.user
 
         if req_type == 'start':
@@ -134,14 +131,21 @@ class ManageRobotsView(APIView):
         tracked via ExecutionFile records.  Database and filesystem operations
         are compensated together so a failure leaves no orphaned files.
         """
-        rid = request.data.get('rid')
-        try:
-            robot = Robot.objects.get(pk=rid)
-        except (Robot.DoesNotExist, ValueError):
-            return Response(
-                {"error": "Robot not found"},
-                status=status.HTTP_404_NOT_FOUND
-            )
+        serializer = ExecutionStartSerializer(
+            data=request.data,
+            context={"request": request},
+        )
+        if not serializer.is_valid():
+            rid_errors = serializer.errors.get("rid", [])
+            if any(getattr(error, "code", None) == "not_found" for error in rid_errors):
+                return Response(
+                    {"rid": ["Robot not found."]},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        rid = serializer.validated_data["rid"]
+        robot = serializer.robot
 
         # Authorization: frontend can_use flag is not sufficient.
         if not self._check_execute_permission(user, robot):
@@ -168,20 +172,12 @@ class ManageRobotsView(APIView):
                 status=status.HTTP_429_TOO_MANY_REQUESTS
             )
 
-        # Parse and validate inputs against the database schema.
         try:
-            raw_inputs, uploaded_files = parse_inputs_payload(request)
-        except InputValidationError as exc:
-            detail = getattr(exc, "message_dict", None) or {"inputs": str(exc)}
-            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
-
-        try:
-            validated_inputs, file_write_instructions = validate_inputs(
-                robot, raw_inputs, uploaded_files
+            validated_inputs, file_write_instructions = (
+                serializer.validate_form_values()
             )
-        except InputValidationError as exc:
-            detail = getattr(exc, "message_dict", None) or {"inputs": str(exc)}
-            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
+        except DRFValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
 
         # Create the execution and persist files within a transaction so that
         # database and filesystem failures are compensated together.
@@ -207,7 +203,7 @@ class ManageRobotsView(APIView):
         except InputValidationError as exc:
             # Compensate: remove any files already written to disk.
             self._cleanup_files(written_paths)
-            detail = getattr(exc, "message_dict", None) or {"inputs": str(exc)}
+            detail = getattr(exc, "message_dict", None) or {"forms": str(exc)}
             return Response(detail, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
             logger.exception("Failed to create execution for robot %s", rid)
