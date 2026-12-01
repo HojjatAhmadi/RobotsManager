@@ -9,6 +9,7 @@ class CustomUserAdmin(UserAdmin):
     """Custom admin panel for User model."""
     list_display = (
         "id",
+        "username",
         "email",
         "first_name",
         "last_name",
@@ -17,6 +18,7 @@ class CustomUserAdmin(UserAdmin):
     )
     search_fields = (
         "email",
+        "username",
         "first_name",
         "last_name",
     )
@@ -32,7 +34,7 @@ class CustomUserAdmin(UserAdmin):
     ordering = ("email",)
 
     fieldsets = (
-        (None, {"fields": ("email", "password")}),
+        (None, {"fields": ("username", "email", "password")}),
         (_("Personal info"), {"fields": ("first_name", "last_name")}),
         (
             _("Permissions"),
@@ -56,6 +58,7 @@ class CustomUserAdmin(UserAdmin):
             {
                 "classes": ("wide",),
                 "fields": (
+                    "username",
                     "email",
                     "password1",
                     "password2",
